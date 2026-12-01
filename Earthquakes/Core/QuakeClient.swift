@@ -32,5 +32,9 @@ struct QuakeClient {
         self.downloader = downloader
     }
     
+    func quakeLocation(from url: URL) async throws -> QuakeLocation {
+        let data = try await downloader.httpData(from: url)
+        return try decoder.decode(QuakeLocation.self, from: data)
+    }
     
 }
