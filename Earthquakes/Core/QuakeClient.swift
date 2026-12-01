@@ -8,13 +8,39 @@
 import Foundation
 
 
-struct QuakeClient {
+actor QuakeClient {
+    
+    private let quakeCache: NSCache<NSString, CacheEntryObject> = NSCache()
     
     var quakes: [Quake] {
         get async throws {
             let data = try await downloader.httpData(from: feedURL)
             let allQuakes = try decoder.decode(GeoJSON.self, from: data)
-            return allQuakes.quakes
+            var updatedQuakes = allQuakes.quakes
+            if let olderThanOneHour = updatedQuakes.firstIndex(where: { $0.time.timeIntervalSinceNow > 3600 }) {
+                print("fetching the last hour datas...")
+                let indexRange = updatedQuakes.startIndex..<olderThanOneHour
+                try await withThrowingTaskGroup(of: (Int, QuakeLocation).self) { group in
+                    for index in indexRange {
+                        group.addTask {
+                            let location = try await self.quakeLocation(from: allQuakes.quakes[index].detail)
+                            return (index, location)
+                        }
+                    }
+                    while let result = await group.nextResult() {
+                        switch result {
+                        case .success(let (index, location)):
+                            print("Updating location for quake \(updatedQuakes[index].code)")
+                            updatedQuakes[index].location = location
+                        case .failure(let failure):
+                            throw failure
+                        }
+                    }
+                }
+            }
+            
+            print("returns quakes data...")
+            return updatedQuakes
         }
     }
     
@@ -33,8 +59,40 @@ struct QuakeClient {
     }
     
     func quakeLocation(from url: URL) async throws -> QuakeLocation {
-        let data = try await downloader.httpData(from: url)
-        return try decoder.decode(QuakeLocation.self, from: data)
+        func createNewTask() async throws -> QuakeLocation {
+            let task = Task<QuakeLocation, Error> {
+                let data = try await downloader.httpData(from: url)
+                let location = try decoder.decode(QuakeLocation.self, from: data)
+                return location
+            }
+            
+            quakeCache[url] = .inProgress(task)
+            
+            do {
+                let location = try await task.value
+                quakeCache[url] = .ready(location)
+                return location
+            } catch {
+                quakeCache[url] = nil
+                throw error
+            }
+        }
+        
+        func loadCachedTask(_ cached: CacheEntry) async throws -> QuakeLocation {
+            switch cached {
+            case .ready(let location):
+                return location
+            case .inProgress(let task):
+                return try await task.value
+            }
+        }
+        
+        if let cached = quakeCache[url] {
+            print("📦 load from cached task")
+            return try await loadCachedTask(cached)
+        }
+        print("🚀 create a new task")
+        return try await createNewTask()
     }
     
 }
