@@ -13,11 +13,7 @@ struct Quake {
     let time: Date
     let code: String
     let detail: URL
-    var location: QuakeLocation? {
-        didSet {
-            print("did set location data: \(location?.latitude)")
-        }
-    }
+    var location: QuakeLocation?
 }
 
 extension Quake: Identifiable {
